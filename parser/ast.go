@@ -4222,9 +4222,8 @@ func (a *Annotation) Equals(node Node) bool {
 		return false
 	}
 
-	if !a.ListSeparatorKeyword.Equals(an.ListSeparatorKeyword) {
-		return false
-	}
+	// The separator doesn't change the meaning, and the formatter drops the
+	// last annotation's, as in (a = "1", b = "2",)
 
 	if !a.Identifier.Equals(an.Identifier) {
 		return false
