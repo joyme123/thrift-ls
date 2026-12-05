@@ -54,10 +54,7 @@ func MustFormatFunction(fn *parser.Function, indent string) string {
 	if fn.Oneway != nil {
 		oneway = "oneway "
 	}
-	args := ""
-	if len(fn.Arguments) > 0 {
-		args = MustFormatOneLineFields(fn.Arguments)
-	}
+	args, rpar := formatFieldList(fn.Arguments, fn.RParKeyword, indent)
 
 	ft := ""
 	if fn.Void != nil {
@@ -76,7 +73,7 @@ func MustFormatFunction(fn *parser.Function, indent string) string {
 		}
 	} // otherwise, sep will be removed
 
-	throws := MustFormatThrows(fn.Throws)
+	throws := MustFormatThrows(fn.Throws, indent)
 	if fn.Throws != nil {
 		throws = " " + throws
 	}
@@ -87,7 +84,7 @@ func MustFormatFunction(fn *parser.Function, indent string) string {
 		Identifier:      MustFormatIdentifier(fn.Name, ""),
 		LPAR:            MustFormatKeyword(fn.LParKeyword.Keyword),
 		Args:            args,
-		RPAR:            MustFormatKeyword(fn.RParKeyword.Keyword),
+		RPAR:            rpar,
 		Throws:          throws,
 		Annotations:     annos,
 		ListSeparator:   sep,
@@ -109,25 +106,60 @@ type ThrowFormatter struct {
 	RPAR   string
 }
 
-func MustFormatThrows(throws *parser.Throws) string {
+// MustFormatThrows formats the throws of a function at indent
+func MustFormatThrows(throws *parser.Throws, indent string) string {
 	if throws == nil {
 		return ""
 	}
 
-	args := ""
-	if len(throws.Fields) > 0 {
-		args = MustFormatOneLineFields(throws.Fields)
-	}
+	args, rpar := formatFieldList(throws.Fields, throws.RParKeyword, indent)
 
 	f := &ThrowFormatter{
 		Throw:  MustFormatKeyword(throws.ThrowsKeyword.Keyword),
 		LPAR:   MustFormatKeyword(throws.LParKeyword.Keyword),
 		Fields: args,
-		RPAR:   MustFormatKeyword(throws.RParKeyword.Keyword),
+		RPAR:   rpar,
 	}
 
 	return MustFormat(throwTpl, f)
 
+}
+
+// formatFieldList formats the arguments or the throws of a function at indent, and the
+// parenthesis that closes them. They go on one line, unless a comment would end up in
+// the middle of it: then each field goes on its own line, as in a struct.
+func formatFieldList(fields []*parser.Field, rpar *parser.RParKeyword, indent string) (string, string) {
+	if !needOwnLineForFields(fields, rpar) {
+		return MustFormatOneLineFields(fields), MustFormatKeyword(rpar.Keyword)
+	}
+
+	closing := indent + rpar.Literal.Text
+	if len(rpar.Comments) > 0 {
+		closing = MustFormatComments(rpar.Comments, indent+Indent) + "\n" + closing
+	}
+
+	return "\n" + MustFormatFields(fields, indent+Indent), closing
+}
+
+// needOwnLineForFields reports whether a field list holds a comment above a field, a line
+// comment after one, or a comment before the closing parenthesis
+func needOwnLineForFields(fields []*parser.Field, rpar *parser.RParKeyword) bool {
+	if len(rpar.Comments) > 0 {
+		return true
+	}
+
+	for _, field := range fields {
+		if len(field.Comments) > 0 {
+			return true
+		}
+		for _, c := range field.EndLineComments {
+			if c.Style != parser.CommentStyleMultiLine {
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 func needAddtionalLineForFuncs(preNode, curNode parser.Node) bool {
