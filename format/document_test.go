@@ -71,6 +71,26 @@ service A {
 	assert.NoError(t, err)
 }
 
+func Test_FormatDocumentAnnotationTrailingSeparator(t *testing.T) {
+	doc := `struct A {
+    1: string a (go.tag = "json:\"a\"", cpp.type = "std::string",)
+} (final = "1", ext = "x";)`
+
+	expectedDoc := `struct A {
+    1: string a (go.tag = "json:\"a\"", cpp.type = "std::string")
+} (final = "1", ext = "x")`
+
+	FieldLineComma = FieldLineCommaDisable
+
+	ast, err := parser.Parse("test.thrift", []byte(doc))
+	assert.NoError(t, err)
+	assert.NotNil(t, ast)
+
+	formated, err := FormatDocumentWithValidation(ast.(*parser.Document), true)
+	assert.NoError(t, err)
+	assert.Equal(t, expectedDoc, formated)
+}
+
 func Test_FormatDocument(t *testing.T) {
 	ast, err := parser.Parse("test.thrift", []byte(ThriftTestContent))
 	assert.NoError(t, err)
