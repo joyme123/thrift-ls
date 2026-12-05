@@ -4172,7 +4172,13 @@ func NewBadAnnotation(loc Location) *Annotation {
 }
 
 func (a *Annotation) Children() []Node {
-	nodes := []Node{a.Identifier, a.Value, a.EqualKeyword}
+	nodes := []Node{a.Identifier}
+	if a.Value != nil {
+		nodes = append(nodes, a.Value)
+	}
+	if a.EqualKeyword != nil {
+		nodes = append(nodes, a.EqualKeyword)
+	}
 	if a.ListSeparatorKeyword != nil {
 		nodes = append(nodes, a.ListSeparatorKeyword)
 	}
