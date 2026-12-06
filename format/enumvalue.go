@@ -33,7 +33,7 @@ func MustFormatEnumValues(values []*parser.EnumValue, indent string) string {
 
 	for i, eg := range enumValueGroups {
 		w := new(tabwriter.Writer)
-		w.Init(buf, 1, 8, 1, ' ', tabwriter.TabIndent)
+		w.Init(buf, 1, 8, 1, ' ', tabwriter.TabIndent|tabwriter.StripEscape)
 		for _, value := range eg {
 			fmt.Fprintln(w, value)
 		}
@@ -62,31 +62,35 @@ func MustFormatEnumValue(enumValue *parser.EnumValue, space, indent string) stri
 		comments = comments + "\n"
 	}
 
-	buf := bytes.NewBufferString(comments)
-	buf.WriteString(indent + MustFormatIdentifier(enumValue.Name, ""))
+	// MustFormatEnumValues aligns values with a tabwriter, so a tab in the value's own text,
+	// such as in a comment or a string literal, must not end a cell
+	buf := bytes.NewBufferString(escapeTabs(comments))
+	buf.WriteString(indent + escapeTabs(MustFormatIdentifier(enumValue.Name, "")))
 	if enumValue.ValueNode != nil {
 		equalSpace := space
 		if Align == AlignTypeAssign {
 			equalSpace = "\t"
 		}
-		buf.WriteString(fmt.Sprintf("%s%s%s%s", equalSpace, MustFormatKeyword(enumValue.EqualKeyword.Keyword), equalSpace, MustFormatConstValue(enumValue.ValueNode, indent, false)))
+		buf.WriteString(fmt.Sprintf("%s%s%s%s", equalSpace, escapeTabs(MustFormatKeyword(enumValue.EqualKeyword.Keyword)), equalSpace, escapeTabs(MustFormatConstValue(enumValue.ValueNode, indent, false))))
 	}
 
-	buf.WriteString(annos)
+	buf.WriteString(escapeTabs(annos))
 
 	if FieldLineComma == FieldLineCommaAdd {
 		buf.WriteString(",")
 	} else if FieldLineComma == FieldLineCommaDisable {
 		if enumValue.ListSeparatorKeyword != nil {
-			buf.WriteString(MustFormatKeyword(enumValue.ListSeparatorKeyword.Keyword))
+			buf.WriteString(escapeTabs(MustFormatKeyword(enumValue.ListSeparatorKeyword.Keyword)))
 		}
 	}
 
-	endLineSpace := " "
-	if Align == AlignTypeField {
-		endLineSpace = "\t"
+	if len(enumValue.EndLineComments) > 0 {
+		endLineSpace := " "
+		if Align == AlignTypeField {
+			endLineSpace = "\t"
+		}
+		buf.WriteString(endLineSpace + escapeTabs(MustFormatEndLineComments(enumValue.EndLineComments, "", "")))
 	}
-	buf.WriteString(MustFormatEndLineComments(enumValue.EndLineComments, "", endLineSpace))
 
 	return buf.String()
 }

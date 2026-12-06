@@ -33,7 +33,7 @@ func MustFormatFields(fields []*parser.Field, indent string) string {
 
 	for i, fg := range fieldGroups {
 		w := new(tabwriter.Writer)
-		w.Init(buf, 1, 8, 1, ' ', tabwriter.TabIndent)
+		w.Init(buf, 1, 8, 1, ' ', tabwriter.TabIndent|tabwriter.StripEscape)
 		for _, field := range fg {
 			fmt.Fprintln(w, field)
 		}
@@ -46,6 +46,13 @@ func MustFormatFields(fields []*parser.Field, indent string) string {
 	}
 
 	return buf.String()
+}
+
+var escapedTab = string([]byte{tabwriter.Escape, '\t', tabwriter.Escape})
+
+// escapeTabs keeps the tabs in s from ending a cell of a tabwriter that has the StripEscape flag
+func escapeTabs(s string) string {
+	return strings.ReplaceAll(s, "\t", escapedTab)
 }
 
 func fieldSpace() string {
@@ -68,21 +75,28 @@ func MustFormatOneLineFields(fields []*parser.Field) string {
 }
 
 func MustFormatField(field *parser.Field, space string, indent string, oneline bool) string {
+	// MustFormatFields aligns fields with a tabwriter, so a tab in the field's own text,
+	// such as in a comment or a string literal, must not end a cell
+	text := escapeTabs
+	if oneline {
+		text = func(s string) string { return s }
+	}
+
 	comments, annos := formatCommentsAndAnnos(field.Comments, field.Annotations, indent)
 	if len(field.Comments) > 0 && lineDistance(field.Comments[len(field.Comments)-1], field.Index) > 1 {
 		comments = comments + "\n"
 	}
 
-	buf := bytes.NewBuffer([]byte(comments))
+	buf := bytes.NewBuffer([]byte(text(comments)))
 	required := ""
 	if field.RequiredKeyword != nil {
-		required = MustFormatKeyword(field.RequiredKeyword.Keyword) + space
+		required = text(MustFormatKeyword(field.RequiredKeyword.Keyword)) + space
 	}
 
 	// a plain space, not `space`: the marker must not add a tabwriter column
 	reference := ""
 	if field.ReferenceKeyword != nil {
-		reference = MustFormatKeyword(field.ReferenceKeyword.Keyword) + " "
+		reference = text(MustFormatKeyword(field.ReferenceKeyword.Keyword)) + " "
 	}
 
 	value := ""
@@ -91,15 +105,15 @@ func MustFormatField(field *parser.Field, space string, indent string, oneline b
 		if Align == AlignTypeAssign {
 			equalSpace = "\t"
 		}
-		value = fmt.Sprintf("%s%s%s%s", equalSpace, MustFormatKeyword(field.EqualKeyword.Keyword), equalSpace, MustFormatConstValue(field.ConstValue, indent, false))
+		value = fmt.Sprintf("%s%s%s%s", equalSpace, text(MustFormatKeyword(field.EqualKeyword.Keyword)), equalSpace, text(MustFormatConstValue(field.ConstValue, indent, false)))
 	}
-	str := fmt.Sprintf("%s%d:%s%s%s%s%s%s%s", indent, field.Index.Value, space, required, MustFormatFieldType(field.FieldType), space, reference, MustFormatIdentifier(field.Identifier, ""), value)
+	str := fmt.Sprintf("%s%d:%s%s%s%s%s%s%s", indent, field.Index.Value, space, required, text(MustFormatFieldType(field.FieldType)), space, reference, text(MustFormatIdentifier(field.Identifier, "")), value)
 	buf.WriteString(str)
-	buf.WriteString(annos)
+	buf.WriteString(text(annos))
 	if FieldLineComma == FieldLineCommaAdd && !oneline {
 		buf.WriteString(",")
 	} else if FieldLineComma == FieldLineCommaDisable || oneline {
-		buf.WriteString(formatListSeparator(field.ListSeparatorKeyword))
+		buf.WriteString(text(formatListSeparator(field.ListSeparatorKeyword)))
 	}
 
 	if len(field.EndLineComments) > 0 {
@@ -107,7 +121,7 @@ func MustFormatField(field *parser.Field, space string, indent string, oneline b
 		if Align == AlignTypeField {
 			endLineSpace = "\t"
 		}
-		buf.WriteString(MustFormatEndLineComments(field.EndLineComments, "", endLineSpace))
+		buf.WriteString(endLineSpace + text(MustFormatEndLineComments(field.EndLineComments, "", "")))
 	}
 
 	// remove space at end of line
