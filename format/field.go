@@ -88,7 +88,7 @@ func MustFormatField(field *parser.Field, space string, indent string, oneline b
 	value := ""
 	if field.ConstValue != nil {
 		equalSpace := space
-		if Align == AlignTypeAssign {
+		if Align == AlignTypeAssign && !oneline {
 			equalSpace = "\t"
 		}
 		value = fmt.Sprintf("%s%s%s%s", equalSpace, MustFormatKeyword(field.EqualKeyword.Keyword), equalSpace, MustFormatConstValue(field.ConstValue, indent, false))
@@ -104,7 +104,7 @@ func MustFormatField(field *parser.Field, space string, indent string, oneline b
 
 	if len(field.EndLineComments) > 0 {
 		endLineSpace := " "
-		if Align == AlignTypeField {
+		if Align == AlignTypeField && !oneline {
 			endLineSpace = "\t"
 		}
 		buf.WriteString(MustFormatEndLineComments(field.EndLineComments, "", endLineSpace))
