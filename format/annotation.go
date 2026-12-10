@@ -50,6 +50,11 @@ func MustFormatAnnotation(anno *parser.Annotation, isLast bool, isFirst bool, in
 		space = " "
 	}
 
+	// a,
+	if anno.EqualKeyword == nil {
+		return fmt.Sprintf("%s%s%s", space, MustFormatIdentifier(anno.Identifier, indent), sep)
+	}
+
 	// a = "xxxx",
 	return fmt.Sprintf("%s%s %s %s%s", space, MustFormatIdentifier(anno.Identifier, indent), MustFormatKeyword(anno.EqualKeyword.Keyword), MustFormatLiteral(anno.Value, ""), sep)
 }

@@ -579,8 +579,17 @@ Annotations <- lpar:LPAR annos:Annotation+ rpar:RPAR {
 	return NewAnnotations(lpar.(*LParKeyword), rpar.(*RParKeyword), toAnnotationSlice(annos), NewLocationFromCurrent(c)), nil
 }
 
-Annotation <- id:Identifier eq:EQUAL value:Literal sep:ListSeparator? {
-	return NewAnnotation(eq.(*EqualKeyword), toListSeparatorKeyword(sep), id.(*Identifier), value.(*Literal), NewLocationFromCurrent(c)), nil
+// The value is optional, as in the Thrift compiler, which gives an annotation
+// without one the value "1"
+Annotation <- id:Identifier value:(EQUAL Literal)? sep:ListSeparator? {
+	var equalKeyword *EqualKeyword
+	var literal *Literal
+	if value != nil {
+		equalKeyword = value.([]any)[0].(*EqualKeyword)
+		literal = value.([]any)[1].(*Literal)
+	}
+
+	return NewAnnotation(equalKeyword, toListSeparatorKeyword(sep), id.(*Identifier), literal, NewLocationFromCurrent(c)), nil
 }
 
 ConstList  = lbrk:LBRK v:ConstListItem* rbrk:RBRK {
