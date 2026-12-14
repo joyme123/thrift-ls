@@ -4228,8 +4228,13 @@ func (a *Annotation) Equals(node Node) bool {
 		return false
 	}
 
-	// The separator doesn't change the meaning, and the formatter drops the
-	// last annotation's, as in (a = "1", b = "2",)
+	// Formatting can drop a trailing separator, but never its comments.
+	if (a.ListSeparatorKeyword != nil && len(a.ListSeparatorKeyword.Comments) > 0) ||
+		(an.ListSeparatorKeyword != nil && len(an.ListSeparatorKeyword.Comments) > 0) {
+		if !a.ListSeparatorKeyword.Equals(an.ListSeparatorKeyword) {
+			return false
+		}
+	}
 
 	if !a.Identifier.Equals(an.Identifier) {
 		return false

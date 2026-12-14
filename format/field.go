@@ -4,55 +4,26 @@ import (
 	"bytes"
 	"fmt"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/joyme123/thrift-ls/parser"
 )
 
-type fieldGroup []string
-
 func MustFormatFields(fields []*parser.Field, indent string) string {
-	buf := bytes.NewBuffer(nil)
-
-	fmtCtx := &fmtContext{}
-
-	var fieldGroups []fieldGroup
-	var fg fieldGroup
-	for _, field := range fields {
-		if needAddtionalLineForFields(fmtCtx.preNode, field) {
-			fieldGroups = append(fieldGroups, fg)
-			fg = make(fieldGroup, 0)
+	var buf bytes.Buffer
+	var group []alignedRow
+	for i, item := range fields {
+		if i > 0 && needAddtionalLineForFields(fields[i-1], item) {
+			writeAlignedGroup(&buf, group)
+			buf.WriteByte('\n')
+			group = group[:0]
 		}
-		fg = append(fg, MustFormatField(field, fieldSpace(), indent, false))
-		fmtCtx.preNode = field
+		group = append(group, alignedRow{
+			code:    formatFieldCode(item, alignmentSpace(), indent, false),
+			comment: MustFormatEndLineComments(item.EndLineComments, ""),
+		})
 	}
-
-	if len(fg) > 0 {
-		fieldGroups = append(fieldGroups, fg)
-	}
-
-	for i, fg := range fieldGroups {
-		w := new(tabwriter.Writer)
-		w.Init(buf, 1, 8, 1, ' ', tabwriter.TabIndent)
-		for _, field := range fg {
-			fmt.Fprintln(w, field)
-		}
-		w.Flush()
-
-		if i < len(fieldGroups)-1 {
-			buf.WriteString("\n")
-		}
-
-	}
-
+	writeAlignedGroup(&buf, group)
 	return buf.String()
-}
-
-func fieldSpace() string {
-	if Align == AlignTypeField {
-		return "\t"
-	}
-	return " "
 }
 
 func MustFormatOneLineFields(fields []*parser.Field) string {
@@ -68,6 +39,10 @@ func MustFormatOneLineFields(fields []*parser.Field) string {
 }
 
 func MustFormatField(field *parser.Field, space string, indent string, oneline bool) string {
+	return formatFieldCode(field, space, indent, oneline) + MustFormatEndLineComments(field.EndLineComments, "")
+}
+
+func formatFieldCode(field *parser.Field, space string, indent string, oneline bool) string {
 	comments, annos := formatCommentsAndAnnos(field.Comments, field.Annotations, indent)
 	if len(field.Comments) > 0 && lineDistance(field.Comments[len(field.Comments)-1], field.Index) > 1 {
 		comments = comments + "\n"
@@ -100,14 +75,6 @@ func MustFormatField(field *parser.Field, space string, indent string, oneline b
 		buf.WriteString(",")
 	} else if FieldLineComma == FieldLineCommaDisable || oneline {
 		buf.WriteString(formatListSeparator(field.ListSeparatorKeyword))
-	}
-
-	if len(field.EndLineComments) > 0 {
-		endLineSpace := " "
-		if Align == AlignTypeField {
-			endLineSpace = "\t"
-		}
-		buf.WriteString(MustFormatEndLineComments(field.EndLineComments, "", endLineSpace))
 	}
 
 	// remove space at end of line

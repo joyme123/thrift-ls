@@ -33,26 +33,11 @@ func MustFormatEndLineComments(comments []*parser.Comment, indent string, separa
 	if len(comments) == 0 {
 		return ""
 	}
-	fmtCtx := &fmtContext{}
 	space := " "
 	if len(separator) > 0 {
 		space = separator[0]
 	}
-	buf := bytes.NewBufferString(space)
-	for _, c := range comments {
-		if fmtCtx.preNode != nil {
-			buf.WriteString("\n")
-			if lineDistance(fmtCtx.preNode, c) > 1 {
-				buf.WriteString("\n")
-			}
-		}
-
-		buf.WriteString(formatMultiLineComment(c.Text, indent))
-
-		fmtCtx.preNode = c
-	}
-
-	return buf.String()
+	return space + MustFormatComments(comments, indent)
 }
 
 func formatMultiLineComment(comment string, indent string) string {
