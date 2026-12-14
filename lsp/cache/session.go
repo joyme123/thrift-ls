@@ -16,6 +16,7 @@ type Session struct {
 	// if initialize params doesn't contain any folder. this is false
 	initializedMu sync.Mutex
 	initialized   bool
+	includeRoots  []string
 
 	// cache is shared global
 	cache *Cache
@@ -41,18 +42,19 @@ func NewSession(cache *Cache) *Session {
 	return sess
 }
 
-func (s *Session) Initialize(fn func()) {
+func (s *Session) Initialize(fn func(), roots ...string) {
 	s.initializedMu.Lock()
 	defer s.initializedMu.Unlock()
 	if s.initialized {
 		return
 	}
 	s.initialized = true
+	s.includeRoots = append([]string(nil), roots...)
 	fn()
 }
 
 func (s *Session) CreateView(folder uri.URI) {
-	view := NewView(folder.Filename(), folder, s.overlayFS, s.cache.store)
+	view := NewView(folder.Filename(), folder, s.overlayFS, s.cache.store, s.includeRoots...)
 	s.views = append(s.views, view)
 }
 

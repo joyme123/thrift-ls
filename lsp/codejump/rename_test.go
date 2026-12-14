@@ -633,3 +633,66 @@ const UserKind kind = "1"
 		})
 	}
 }
+
+func TestAliasReferencesAndRename(t *testing.T) {
+	const def uri.URI = "file:///tmp/shared/identity.thrift"
+	const use uri.URI = "file:///tmp/app.thrift"
+	ss := cache.BuildSnapshotForTest([]*cache.FileChange{
+		{URI: def, From: cache.FileChangeTypeDidOpen, Content: []byte(`struct Account {}
+service API {}
+const i32 Limit = 1
+enum Mode { ON = 1 }`)},
+		{URI: use, From: cache.FileChangeTypeDidOpen, Content: []byte(`include "shared/identity.thrift"
+struct User {
+ 1: shared.Account a
+ 2: identity.Account b
+ 3: i32 n = shared.Limit
+}
+service Child extends shared.API {}
+const i32 active = shared.Mode.ON`)},
+		{URI: "file:///tmp/other.thrift", From: cache.FileChangeTypeDidOpen, Content: []byte(`include "shared/identity.thrift"
+include "shared.thrift"
+struct Other { 1: shared.Account a }`)},
+	})
+	ctx := context.Background()
+	for _, tc := range []struct {
+		pos   protocol.Position
+		count int
+	}{
+		{protocol.Position{Character: 8}, 2},
+		{protocol.Position{Line: 1, Character: 9}, 1},
+		{protocol.Position{Line: 2, Character: 11}, 1},
+		{protocol.Position{Line: 3, Character: 13}, 1},
+	} {
+		refs, err := Reference(ctx, ss, def, tc.pos)
+		assert.NoError(t, err)
+		assert.Len(t, refs, tc.count)
+		edits, err := Rename(ctx, ss, def, tc.pos, "Updated")
+		if assert.NoError(t, err) && assert.NotNil(t, edits) {
+			assert.Len(t, edits.Changes[use], tc.count)
+			assert.Len(t, edits.Changes[def], 1)
+			assert.Empty(t, edits.Changes["file:///tmp/other.thrift"])
+			for _, edit := range edits.Changes[use] {
+				want := "shared.Updated"
+				if edit.Range.Start.Line == 3 {
+					want = "identity.Updated"
+				} else if edit.Range.Start.Line == 7 {
+					want = "shared.Mode.Updated"
+				}
+				assert.Equal(t, want, edit.NewText)
+			}
+		}
+	}
+	refs, err := Reference(ctx, ss, use, protocol.Position{Line: 2, Character: 12})
+	assert.NoError(t, err)
+	assert.Len(t, refs, 3)
+	pos := protocol.Position{Line: 2, Character: 12}
+	rng, err := PrepareRename(ctx, ss, use, pos)
+	assert.NoError(t, err)
+	assert.NotNil(t, rng)
+	edits, err := Rename(ctx, ss, use, pos, "Renamed")
+	if assert.NoError(t, err) && assert.NotNil(t, edits) {
+		assert.Len(t, edits.Changes[def], 1)
+		assert.Len(t, edits.Changes[use], 2)
+	}
+}

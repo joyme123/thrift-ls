@@ -69,7 +69,7 @@ func ServiceDefinitionIdentifier(ctx context.Context, ss *cache.Snapshot, file u
 		if path == "" { // doesn't match any include path
 			return "", nil, "", nil
 		}
-		astFile = lsputils.IncludeURI(file, path)
+		astFile = ss.Graph().IncludeURI(file, path)
 	}
 
 	// now we can find destinate definition in `dstAst` by `identifier`
@@ -119,7 +119,7 @@ func TypeNameDefinitionIdentifier(ctx context.Context, ss *cache.Snapshot, file 
 		if path == "" { // doesn't match any include path
 			return "", nil, "", nil
 		}
-		astFile = lsputils.IncludeURI(file, path)
+		astFile = ss.Graph().IncludeURI(file, path)
 	}
 
 	// now we can find destinate definition in `dstAst` by `identifier`
@@ -189,7 +189,7 @@ func ConstValueTypeDefinitionIdentifier(ctx context.Context, ss *cache.Snapshot,
 			identifier = constValue.Value.(string)
 			astFile = file
 		} else {
-			astFile = lsputils.IncludeURI(file, path)
+			astFile = ss.Graph().IncludeURI(file, path)
 		}
 	}
 

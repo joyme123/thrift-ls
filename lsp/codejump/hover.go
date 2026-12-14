@@ -58,7 +58,7 @@ func hoverService(ctx context.Context, ss *cache.Snapshot, file uri.URI, ast *pa
 		if path == "" { // doesn't match any include path
 			return "", nil
 		}
-		astFile = lsputils.IncludeURI(file, path)
+		astFile = ss.Graph().IncludeURI(file, path)
 	}
 
 	// now we can find destinate definition in `dstAst` by `identifier`
@@ -95,7 +95,7 @@ func hoverDefinition(ctx context.Context, ss *cache.Snapshot, file uri.URI, ast 
 		if path == "" { // doesn't match any include path
 			return "", nil
 		}
-		astFile = lsputils.IncludeURI(file, path)
+		astFile = ss.Graph().IncludeURI(file, path)
 	}
 
 	// now we can find destinate definition in `dstAst` by `identifier`
@@ -150,7 +150,7 @@ func hoverConstValue(ctx context.Context, ss *cache.Snapshot, file uri.URI, ast 
 			identifier = constValue.Value.(string)
 			astFile = file
 		} else {
-			astFile = lsputils.IncludeURI(file, path)
+			astFile = ss.Graph().IncludeURI(file, path)
 		}
 	}
 

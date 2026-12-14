@@ -274,3 +274,13 @@ struct TestUUID {
 		})
 	}
 }
+
+func TestMissingIncludeUTF16Range(t *testing.T) {
+	file := uri.File(t.TempDir() + "/app.thrift")
+	ss := cache.BuildSnapshotForTest([]*cache.FileChange{{URI: file, Content: []byte(`include "😀.thrift"`), From: cache.FileChangeTypeDidOpen}})
+	items, err := (&SemanticAnalysis{}).diagnostic(context.Background(), ss, file)
+	assert.NoError(t, err)
+	if assert.Len(t, items, 1) {
+		assert.Equal(t, protocol.Range{Start: protocol.Position{Character: 8}, End: protocol.Position{Character: 19}}, items[0].Range)
+	}
+}

@@ -35,7 +35,7 @@ func NewSnapshot(view *View, store *memoize.Store) *Snapshot {
 		store:       store,
 		ctx:         context.Background(),
 		refCount:    sync.WaitGroup{},
-		graph:       NewIncludeGraph(),
+		graph:       NewIncludeGraph(view.includeRoots...),
 		parsedCache: NewParseCaches(),
 		files: &FilesMap{
 			files:    make(map[uri.URI]FileHandle),
