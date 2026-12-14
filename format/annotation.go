@@ -41,8 +41,12 @@ func MustFormatAnnotations(annotations *parser.Annotations) string {
 
 func MustFormatAnnotation(anno *parser.Annotation, isLast bool, isFirst bool, indent string, isNewLine bool) string {
 	sep := ""
-	if (!isLast) && anno.ListSeparatorKeyword != nil {
-		sep = MustFormatKeyword(anno.ListSeparatorKeyword.Keyword)
+	if kw := anno.ListSeparatorKeyword; kw != nil {
+		if len(kw.Comments) > 0 {
+			sep = " " + MustFormatKeyword(kw.Keyword)
+		} else if !isLast {
+			sep = MustFormatKeyword(kw.Keyword)
+		}
 	}
 
 	space := ""

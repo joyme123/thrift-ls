@@ -164,3 +164,25 @@ struct Foo {
 		})
 	}
 }
+
+func TestTrailingAnnotationComment(t *testing.T) {
+	for _, input := range []string{`struct A {} (x = "1" /* keep */,)`, `struct A {} (final /* keep */;)`} {
+		ast, err := parser.Parse("test.thrift", []byte(input))
+		if !assert.NoError(t, err) {
+			continue
+		}
+		doc := ast.(*parser.Document)
+		out, err := FormatDocumentWithValidation(doc, true)
+		assert.NoError(t, err)
+		assert.Contains(t, out, "/* keep */")
+		again, err := parser.Parse("test.thrift", []byte(out))
+		if !assert.NoError(t, err) {
+			continue
+		}
+		second, err := FormatDocumentWithValidation(again.(*parser.Document), true)
+		assert.NoError(t, err)
+		assert.Equal(t, out, second)
+		doc.Structs[0].Annotations.Annotations[0].ListSeparatorKeyword = nil
+		assert.False(t, doc.Equals(again.(*parser.Document)))
+	}
+}

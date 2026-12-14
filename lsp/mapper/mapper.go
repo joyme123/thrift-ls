@@ -7,6 +7,7 @@ import (
 	"sync"
 	"unicode/utf8"
 
+	"github.com/joyme123/protocol"
 	"github.com/joyme123/thrift-ls/lsp/types"
 	"github.com/joyme123/thrift-ls/parser"
 	"go.lsp.dev/uri"
@@ -150,4 +151,14 @@ func utf16Count(contents []byte) int {
 	}
 
 	return utf16Len
+}
+
+// NodeRange maps byte offsets in the parsed source to UTF-16 LSP positions.
+func (m *Mapper) NodeRange(node parser.Node) protocol.Range {
+	m.initLineStart()
+	position := func(p parser.Position) protocol.Position {
+		line := p.Line - 1
+		return protocol.Position{Line: uint32(line), Character: uint32(utf16Count(m.content[m.lineStart[line]:p.Offset]))}
+	}
+	return protocol.Range{Start: position(node.Pos()), End: position(node.End())}
 }

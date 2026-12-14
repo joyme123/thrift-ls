@@ -49,22 +49,22 @@ func (s *SemanticAnalysis) diagnostic(ctx context.Context, ss *cache.Snapshot, c
 
 	res := s.checkDefineConflict(ctx, pf)
 
-	res = append(res, s.checkIncludesExist(changeFile, pf.AST())...)
+	res = append(res, s.checkIncludesExist(ss, changeFile, pf)...)
 	items := s.checkDefinitionExist(ctx, ss, changeFile, pf)
 	res = append(res, items...)
 
 	return res, nil
 }
 
-func (s *SemanticAnalysis) checkIncludesExist(file uri.URI, ast *parser.Document) []protocol.Diagnostic {
+func (s *SemanticAnalysis) checkIncludesExist(ss *cache.Snapshot, file uri.URI, pf *cache.ParsedFile) []protocol.Diagnostic {
 	res := make([]protocol.Diagnostic, 0)
-	for _, include := range ast.Includes {
+	for _, include := range pf.AST().Includes {
 		if include.BadNode || include.Path == nil || include.Path.BadNode || include.Path.Value == nil {
 			continue
 		}
-		if !lsputils.IncludeExists(file, include.Path.Value.Text) {
+		if !ss.Graph().IncludeExists(file, include.Path.Value.Text) {
 			res = append(res, protocol.Diagnostic{
-				Range:    lsputils.ASTNodeToRange(include.Path),
+				Range:    pf.Mapper().NodeRange(include.Path),
 				Severity: protocol.DiagnosticSeverityError,
 				Source:   "thrift-ls",
 				Message:  "included file doesn't exist",

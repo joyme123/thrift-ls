@@ -19,7 +19,8 @@ type View struct {
 
 	// TODO(jpf): view 的设计并不合理
 	// workspace folder
-	folder uri.URI
+	folder       uri.URI
+	includeRoots []string
 
 	fs FileSource
 
@@ -39,13 +40,14 @@ type View struct {
 	snapshotRelease func()
 }
 
-func NewView(name string, folder uri.URI, fs FileSource, store *memoize.Store) *View {
+func NewView(name string, folder uri.URI, fs FileSource, store *memoize.Store, roots ...string) *View {
 	view := &View{
-		id:         rand.Int63(),
-		name:       name,
-		folder:     folder,
-		fs:         fs,
-		knownFiles: make(map[uri.URI]bool),
+		id:           rand.Int63(),
+		name:         name,
+		folder:       folder,
+		includeRoots: append([]string(nil), roots...),
+		fs:           fs,
+		knownFiles:   make(map[uri.URI]bool),
 	}
 
 	view.snapshot = NewSnapshot(view, store)

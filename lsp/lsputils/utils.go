@@ -3,31 +3,12 @@ package lsputils
 import (
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
-	"sync"
 
 	"github.com/joyme123/protocol"
 	"github.com/joyme123/thrift-ls/parser"
 	"go.lsp.dev/uri"
 )
-
-var (
-	includeRootsMu sync.RWMutex
-	includeRoots   []string
-)
-
-func SetIncludeRoots(roots []string) {
-	includeRootsMu.Lock()
-	defer includeRootsMu.Unlock()
-	includeRoots = append([]string(nil), roots...)
-}
-
-func getIncludeRoots() []string {
-	includeRootsMu.RLock()
-	defer includeRootsMu.RUnlock()
-	return append([]string(nil), includeRoots...)
-}
 
 func fileExists(path string) bool {
 	info, err := os.Stat(path)
@@ -67,56 +48,68 @@ func GetIncludeName(file uri.URI) string {
 // includeName: base.User. `base` is the includeName. returns ../../base.thrift
 // if doesn't match, return empty string
 func GetIncludePath(ast *parser.Document, includeName string) string {
-	for _, include := range ast.Includes {
-		if include.BadNode || include.Path == nil || include.Path.BadNode || include.Path.Value == nil {
+	var fallback string
+	ambiguous := false
+	for _, inc := range ast.Includes {
+		name, alias := includeNames(inc)
+		if name == "" {
 			continue
 		}
-		if includeNameMatchesPath(include.Path.Value.Text, includeName) {
-			return include.Path.Value.Text
+		path := inc.Path.Value.Text
+		if name == includeName {
+			return path
+		}
+		if alias != "" && alias == includeName {
+			if fallback != "" && fallback != path {
+				ambiguous = true
+			}
+			fallback = path
 		}
 	}
-
-	return ""
+	if ambiguous {
+		return ""
+	}
+	return fallback
 }
 
-func includeNameMatchesPath(includePath, includeName string) bool {
-	items := strings.Split(filepath.ToSlash(includePath), "/")
-	if len(items) == 0 {
-		return false
+// Names depend only on the include spelling, never on file system state.
+func includeNames(inc *parser.Include) (name, alias string) {
+	if inc == nil || inc.BadNode || inc.Path == nil || inc.Path.BadNode || inc.Path.Value == nil {
+		return
 	}
-
-	fileName := items[len(items)-1]
-	if !strings.HasSuffix(fileName, ".thrift") {
-		return false
+	path := filepath.ToSlash(inc.Path.Value.Text)
+	if !strings.HasSuffix(path, ".thrift") {
+		return
 	}
-
-	fileName = strings.TrimSuffix(fileName, ".thrift")
-	return includeName == fileName || (len(items) > 1 && includeName == items[0])
+	name = strings.TrimSuffix(filepath.Base(path), ".thrift")
+	if dir, _, ok := strings.Cut(path, "/"); ok && dir != "." && dir != ".." && dir != name {
+		alias = dir
+	}
+	return
 }
 
-// cur is current file uri. for example file:///tmp/user.thrift
-// includePath is include name used in code. for example: base.thrift
-func IncludeURI(cur uri.URI, includePath string) uri.URI {
-	filePath := cur.Filename()
-	basePath := filepath.Dir(filePath)
+func IncludeURI(cur uri.URI, includePath string, roots ...string) uri.URI {
+	u, _ := resolveInclude(cur, includePath, roots)
+	return u
+}
 
-	relativePath := filepath.Join(basePath, includePath)
-	if fileExists(relativePath) {
-		return uri.File(relativePath)
+func IncludeExists(cur uri.URI, includePath string, roots ...string) bool {
+	_, exists := resolveInclude(cur, includePath, roots)
+	return exists
+}
+
+func resolveInclude(cur uri.URI, includePath string, roots []string) (uri.URI, bool) {
+	relative := filepath.Join(filepath.Dir(cur.Filename()), includePath)
+	if fileExists(relative) {
+		return uri.File(relative), true
 	}
-
-	for _, root := range getIncludeRoots() {
+	for _, root := range roots {
 		candidate := filepath.Join(root, includePath)
 		if fileExists(candidate) {
-			return uri.File(candidate)
+			return uri.File(candidate), true
 		}
 	}
-
-	return uri.File(relativePath)
-}
-
-func IncludeExists(cur uri.URI, includePath string) bool {
-	return fileExists(IncludeURI(cur, includePath).Filename())
+	return uri.File(relative), false
 }
 
 // ParseIdent parse an identifier. identifier format:
@@ -125,41 +118,27 @@ func IncludeExists(cur uri.URI, includePath string) bool {
 //
 // it returns include, ident
 func ParseIdent(cur uri.URI, includes []*parser.Include, identifier string) (include, ident string) {
-	includeNames := IncludeNames(cur, includes)
-	// parse include from includeNames
-
-	sort.SliceStable(includeNames, func(i, j int) bool {
-		// sort by string length, make sure longest include match early
-		// examples:
-		// user.extra
-		// user
-		return len(includeNames[i]) > len(includeNames[j])
-	})
-
-	for _, incName := range includeNames {
-		prefix := incName + "."
-		if strings.HasPrefix(identifier, prefix) {
-			return incName, strings.TrimPrefix(identifier, prefix)
+	// Prefer the longest matching prefix for names like user.extra.
+	for _, name := range IncludeNames(cur, includes) {
+		if len(name) > len(include) && strings.HasPrefix(identifier, name+".") {
+			include = name
 		}
 	}
-
+	if include != "" {
+		return include, identifier[len(include)+1:]
+	}
 	return "", identifier
 }
 
-// IncludeNames returns include names from include ast nodes
-func IncludeNames(cur uri.URI, includes []*parser.Include) (includeNames []string) {
+func IncludeNames(_ uri.URI, includes []*parser.Include) (names []string) {
 	for _, inc := range includes {
-		if inc.Path != nil && inc.Path.Value != nil {
-			path := inc.Path.Value.Text
-			u := IncludeURI(cur, path)
-			includeNames = append(includeNames, GetIncludeName(u))
-
-			items := strings.Split(filepath.ToSlash(path), "/")
-			if len(items) > 1 && items[0] != "." && items[0] != ".." && items[0] != includeNames[len(includeNames)-1] {
-				includeNames = append(includeNames, items[0])
-			}
+		name, alias := includeNames(inc)
+		if name != "" {
+			names = append(names, name)
+		}
+		if alias != "" {
+			names = append(names, alias)
 		}
 	}
-
-	return includeNames
+	return names
 }

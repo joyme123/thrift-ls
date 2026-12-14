@@ -16,16 +16,13 @@ func TestIncludeExists(t *testing.T) {
 	include := filepath.Join(root, "shared", "v1", "identity.thrift")
 	assert.NoError(t, os.MkdirAll(filepath.Dir(include), 0o755))
 	assert.NoError(t, os.WriteFile(include, []byte(""), 0o644))
-	SetIncludeRoots([]string{root})
-	t.Cleanup(func() { SetIncludeRoots(nil) })
 
 	current := uri.File(filepath.Join(root, "auth", "auth.thrift"))
-	assert.True(t, IncludeExists(current, "shared/v1/identity.thrift"))
-	assert.False(t, IncludeExists(current, "shared/v1/missing.thrift"))
+	assert.True(t, IncludeExists(current, "shared/v1/identity.thrift", root))
+	assert.False(t, IncludeExists(current, "shared/v1/missing.thrift", root))
 }
 
 func Test_IncludeURI(t *testing.T) {
-	t.Cleanup(func() { SetIncludeRoots(nil) })
 	_, file, _, ok := runtime.Caller(0)
 	if !ok {
 		t.Fatal("runtime.Caller failed")
@@ -99,10 +96,10 @@ func Test_IncludeURI(t *testing.T) {
 			want: uri.File(filepath.Join(packageDir, "does-not-exist.thrift")),
 		},
 	}
-	SetIncludeRoots([]string{repositoryRoot})
+
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, IncludeURI(tt.args.cur, tt.args.includePath))
+			assert.Equal(t, tt.want, IncludeURI(tt.args.cur, tt.args.includePath, repositoryRoot))
 		})
 	}
 }
@@ -353,5 +350,21 @@ func TestParseIdent(t *testing.T) {
 			assert.Equal(t, tt.wantInclude, gotInclude)
 			assert.Equal(t, tt.wantIdent, gotIdent)
 		})
+	}
+}
+
+func TestIncludeNamePriority(t *testing.T) {
+	for _, tc := range []struct{ source, want string }{
+		{`include "shared/a.thrift"
+include "shared.thrift"`, "shared.thrift"},
+		{`include "shared.thrift"
+include "shared/a.thrift"`, "shared.thrift"},
+		{`include "shared/a.thrift"
+include "shared/b.thrift"`, ""},
+	} {
+		ast, err := parser.Parse("test.thrift", []byte(tc.source))
+		if assert.NoError(t, err) {
+			assert.Equal(t, tc.want, GetIncludePath(ast.(*parser.Document), "shared"))
+		}
 	}
 }

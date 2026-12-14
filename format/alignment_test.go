@@ -46,3 +46,22 @@ THREE = 333
     THREE    = 333
 }`, formatted)
 }
+
+func TestAlignCommentsWithOptionalAssignments(t *testing.T) {
+	previous := Align
+	t.Cleanup(func() { Align = previous })
+	Align = AlignTypeField
+	for _, want := range []string{`struct A {
+    1: i32 a     // first
+    2: i32 b = 1 // second
+}`, `enum A {
+    A      // first
+    BB = 1 // second
+}`} {
+		ast, err := parser.Parse("test.thrift", []byte(want))
+		require.NoError(t, err)
+		out, err := FormatDocumentWithValidation(ast.(*parser.Document), true)
+		require.NoError(t, err)
+		require.Equal(t, want, out)
+	}
+}

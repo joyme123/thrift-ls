@@ -38,14 +38,24 @@ func (n *IncludeNode) OutDegree() []uri.URI {
 }
 
 type IncludeGraph struct {
+	roots  []string
 	mu     sync.RWMutex
 	mapper map[uri.URI]*IncludeNode
 }
 
-func NewIncludeGraph() *IncludeGraph {
+func NewIncludeGraph(roots ...string) *IncludeGraph {
 	return &IncludeGraph{
+		roots:  append([]string(nil), roots...),
 		mapper: make(map[uri.URI]*IncludeNode),
 	}
+}
+
+func (g *IncludeGraph) IncludeURI(file uri.URI, path string) uri.URI {
+	return lsputils.IncludeURI(file, path, g.roots...)
+}
+
+func (g *IncludeGraph) IncludeExists(file uri.URI, path string) bool {
+	return lsputils.IncludeExists(file, path, g.roots...)
 }
 
 func (g *IncludeGraph) Get(file uri.URI) *IncludeNode {
@@ -63,7 +73,7 @@ func (g *IncludeGraph) Set(file uri.URI, includes []*parser.Include) {
 			continue
 		}
 
-		includeURI := lsputils.IncludeURI(file, inc.Path.Value.Text)
+		includeURI := g.IncludeURI(file, inc.Path.Value.Text)
 		includeURIs = append(includeURIs, includeURI)
 	}
 	sort.SliceStable(includeURIs, func(i, j int) bool {
@@ -118,7 +128,7 @@ func (g *IncludeGraph) Clone() *IncludeGraph {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 
-	newG := NewIncludeGraph()
+	newG := NewIncludeGraph(g.roots...)
 	for i := range g.mapper {
 		newG.mapper[i] = g.mapper[i].Clone()
 	}

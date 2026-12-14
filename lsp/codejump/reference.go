@@ -3,7 +3,6 @@ package codejump
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 
 	"github.com/joyme123/protocol"
@@ -11,8 +10,6 @@ import (
 	"github.com/joyme123/thrift-ls/lsp/lsputils"
 	"github.com/joyme123/thrift-ls/lsp/types"
 	"github.com/joyme123/thrift-ls/parser"
-	utilerrors "github.com/joyme123/thrift-ls/utils/errors"
-	log "github.com/sirupsen/logrus"
 	"go.lsp.dev/uri"
 )
 
@@ -24,213 +21,166 @@ var validReferenceDefinitionType = map[string]struct{}{
 	"Typedef":   {},
 }
 
-func Reference(ctx context.Context, ss *cache.Snapshot, file uri.URI, pos protocol.Position) (res []protocol.Location, err error) {
-	res = make([]protocol.Location, 0)
+type reference struct {
+	protocol.Location
+	prefix string // Keep the spelling used at this site, including enum qualifiers.
+}
+
+func Reference(ctx context.Context, ss *cache.Snapshot, file uri.URI, pos protocol.Position) ([]protocol.Location, error) {
+	refs, err := findReferences(ctx, ss, file, pos, false)
+	locations := make([]protocol.Location, 0, len(refs))
+	for _, ref := range refs {
+		locations = append(locations, ref.Location)
+	}
+	return locations, err
+}
+
+type symbol struct {
+	file       uri.URI
+	name, kind string
+	definition parser.Node
+}
+
+func resolveSymbol(ctx context.Context, ss *cache.Snapshot, file uri.URI, ast *parser.Document, path []parser.Node) (symbol, error) {
+	target := path[len(path)-1]
+	switch n := target.(type) {
+	case *parser.TypeName:
+		f, id, kind, err := TypeNameDefinitionIdentifier(ctx, ss, file, ast, n)
+		if err != nil || id == nil || id.Name == nil {
+			return symbol{}, err
+		}
+		return symbol{f, id.Name.Text, kind, id.Name}, nil
+	case *parser.ConstValue:
+		f, id, err := ConstValueTypeDefinitionIdentifier(ctx, ss, file, ast, n)
+		if err != nil || id == nil || id.Name == nil {
+			return symbol{}, err
+		}
+		_, name := lsputils.ParseIdent(file, ast.Includes, n.Value.(string))
+		return symbol{f, name, "Const", id.Name}, nil
+	case *parser.IdentifierName:
+		if len(path) < 3 {
+			break
+		}
+		parent := path[len(path)-3]
+		kind, name := parent.Type(), n.Text
+		switch kind {
+		case "Service":
+			if extends := parent.(*parser.Service).Extends; extends != nil && extends.Name == n {
+				f, id, _, err := ServiceDefinitionIdentifier(ctx, ss, file, ast, n)
+				if err != nil || id == nil || id.Name == nil {
+					return symbol{}, err
+				}
+				return symbol{f, id.Name.Text, kind, id.Name}, nil
+			}
+		case "EnumValue":
+			if len(path) < 4 {
+				return symbol{}, nil
+			}
+			enum, ok := path[len(path)-4].(*parser.Enum)
+			if !ok || enum.Name == nil || enum.Name.Name == nil {
+				return symbol{}, nil
+			}
+			name = enum.Name.Name.Text + "." + name
+		case "Const":
+		default:
+			if _, ok := validReferenceDefinitionType[kind]; !ok {
+				return symbol{}, nil
+			}
+		}
+		return symbol{file, name, kind, n}, nil
+	}
+	return symbol{}, nil
+}
+
+func findReferences(ctx context.Context, ss *cache.Snapshot, file uri.URI, pos protocol.Position, rename bool) ([]reference, error) {
 	pf, err := ss.Parse(ctx, file)
 	if err != nil {
-		return
+		return nil, err
 	}
-
 	if pf.AST() == nil {
-		err = errors.New("parse ast failed")
-		return
+		return nil, errors.New("parse ast failed")
 	}
-
 	astPos, err := pf.Mapper().LSPPosToParserPosition(types.Position{Line: pos.Line, Character: pos.Character})
 	if err != nil {
-		return
+		return nil, err
 	}
-	nodePath := parser.SearchNodePathByPosition(pf.AST(), astPos)
-	targetNode := nodePath[len(nodePath)-1]
-
-	switch targetNode.Type() {
-	case "TypeName":
-		return searchTypeNameReferences(ctx, ss, file, pf.AST(), nodePath, targetNode)
-	case "IdentifierName":
-		if len(nodePath) <= 2 {
-			return
-		}
-		// identifierName -> identifier -> definition
-		parentDefinitionNode := nodePath[len(nodePath)-3]
-		definitionType := parentDefinitionNode.Type()
-		if definitionType == "EnumValue" || definitionType == "Const" {
-			var typeName string
-			if definitionType == "Const" {
-				typeName = fmt.Sprintf("%s.%s", lsputils.GetIncludeName(file), targetNode.(*parser.IdentifierName).Text)
-			} else {
-				enumNode := nodePath[len(nodePath)-4]
-				typeName = fmt.Sprintf("%s.%s.%s", lsputils.GetIncludeName(file), enumNode.(*parser.Enum).Name.Name.Text, targetNode.(*parser.IdentifierName).Text)
-			}
-			// search in const value
-			return searchConstValueIdentifierReferences(ctx, ss, file, typeName)
-		} else if definitionType == "Service" {
-			svcName := targetNode.(*parser.IdentifierName).Text
-			if !strings.Contains(svcName, ".") {
-				svcName = fmt.Sprintf("%s.%s", lsputils.GetIncludeName(file), svcName)
-			} else {
-				include, _ := lsputils.ParseIdent(file, pf.AST().Includes, svcName)
-				path := lsputils.GetIncludePath(pf.AST(), include)
-				if path != "" { // doesn't match any include path
-					file = lsputils.IncludeURI(file, path)
-				}
-			}
-			return searchServiceReferences(ctx, ss, file, svcName)
-		}
-
-		if _, ok := validReferenceDefinitionType[definitionType]; !ok {
-			return
-		}
-
-		// typeName is base.User
-		typeName := fmt.Sprintf("%s.%s", lsputils.GetIncludeName(file), targetNode.(*parser.IdentifierName).Text)
-		return searchIdentifierReferences(ctx, ss, file, typeName, definitionType)
-	case "ConstValue":
-		return searchConstValueReferences(ctx, ss, file, pf.AST(), nodePath, targetNode)
-	default:
-		log.Warningln("unsupport type for reference:", targetNode.Type())
+	path := parser.SearchNodePathByPosition(pf.AST(), astPos)
+	if len(path) == 0 {
+		return nil, nil
 	}
-
-	return
-}
-
-func searchTypeNameReferences(ctx context.Context, ss *cache.Snapshot, file uri.URI, ast *parser.Document, nodePath []parser.Node, targetNode parser.Node) (res []protocol.Location, err error) {
-	res = make([]protocol.Location, 0)
-	typeNameNode := targetNode.(*parser.TypeName)
-	typeName := typeNameNode.Name
-	if IsBasicType(typeName) {
-		return
+	sym, err := resolveSymbol(ctx, ss, file, pf.AST(), path)
+	if err != nil || sym.definition == nil {
+		return nil, err
 	}
-
-	var errs []error
-	// search type definition
-	definitionFile, identifierNode, definitionType, err := TypeNameDefinitionIdentifier(ctx, ss, file, ast, targetNode)
-	if err != nil {
-		errs = append(errs, err)
+	var refs []reference
+	files := []uri.URI{sym.file}
+	if node := ss.Graph().Get(sym.file); node != nil {
+		files = append(files, node.InDegree()...)
 	}
-
-	if identifierNode == nil {
-		return
-	}
-	res = append(res, jump(definitionFile, identifierNode.Name))
-
-	locations, err := searchIdentifierReferences(ctx, ss, definitionFile, typeName, definitionType)
-	if err != nil {
-		errs = append(errs, err)
-	}
-	res = append(res, locations...)
-
-	if len(errs) > 0 {
-		err = utilerrors.NewAggregate(errs)
-	}
-
-	return
-}
-
-func searchServiceReferences(ctx context.Context, ss *cache.Snapshot, file uri.URI, svcName string) (res []protocol.Location, err error) {
-	log.Debugln("searchServiceReferences for file:", file, "svcName:", svcName)
-	var errs []error
-
-	// search in it self
-	locations, err := searchServiceDefinitionReferences(ctx, ss, file, strings.TrimPrefix(svcName, fmt.Sprintf("%s.", lsputils.GetIncludeName(file))))
-	if err != nil {
-		errs = append(errs, err)
-	}
-	res = append(res, locations...)
-
-	// search service references in other file
-	includeNode := ss.Graph().Get(file)
-	if includeNode != nil {
-		if len(includeNode.InDegree()) == 0 && len(includeNode.OutDegree()) == 0 {
-			ss.Graph().Debug()
-		}
-		referenceFiles := includeNode.InDegree()
-		for _, referenceFile := range referenceFiles {
-			log.Debugln("reference file: ", referenceFile)
-			locations, err := searchServiceDefinitionReferences(ctx, ss, referenceFile, svcName)
-			if err != nil {
-				errs = append(errs, err)
-			}
-			res = append(res, locations...)
-		}
-	}
-
-	if len(errs) > 0 {
-		err = utilerrors.NewAggregate(errs)
-	}
-
-	return
-}
-
-func searchServiceDefinitionReferences(ctx context.Context, ss *cache.Snapshot, file uri.URI, svcName string) (res []protocol.Location, err error) {
-	ast, err := ss.Parse(ctx, file)
-	if err != nil {
-		return
-	}
-
-	if ast.AST() == nil {
-		return
-	}
-
-	for _, svc := range ast.AST().Services {
-		if svc.BadNode || svc.ChildrenBadNode() || svc.Extends == nil || svc.Extends.Name == nil {
+	seen := make(map[uri.URI]bool)
+	for _, source := range files {
+		if seen[source] {
 			continue
 		}
-
-		if svcName == svc.Extends.Name.Text {
-			res = append(res, jump(file, svc.Extends.Name))
+		seen[source] = true
+		parsed, err := ss.Parse(ctx, source)
+		if err != nil {
+			return nil, err
 		}
-	}
-
-	return
-}
-
-func searchIdentifierReferences(ctx context.Context, ss *cache.Snapshot, file uri.URI, typeName string, definitionType string) (res []protocol.Location, err error) {
-	log.Debugln("searchIdentifierReferences for file:", file, "typeName:", typeName)
-	var errs []error
-
-	// search in it self
-	locations, err := searchDefinitionIdentifierReferences(ctx, ss, file,
-		strings.TrimPrefix(typeName, fmt.Sprintf("%s.", lsputils.GetIncludeName(file))), definitionType)
-	if err != nil {
-		errs = append(errs, err)
-	}
-	res = append(res, locations...)
-
-	// search type references in other file
-	includeNode := ss.Graph().Get(file)
-	log.Debugln("includeNode: ", includeNode)
-	if includeNode != nil {
-		if len(includeNode.InDegree()) == 0 && len(includeNode.OutDegree()) == 0 {
-			ss.Graph().Debug()
+		ast := parsed.AST()
+		if ast == nil {
+			continue
 		}
-		referenceFiles := includeNode.InDegree()
-		for _, referenceFile := range referenceFiles {
-			log.Debugln("reference file: ", referenceFile)
-			locations, err := searchDefinitionIdentifierReferences(ctx, ss, referenceFile, typeName, definitionType)
-			if err != nil {
-				errs = append(errs, err)
+		if source == sym.file && (rename || sym.definition != path[len(path)-1]) {
+			refs = append(refs, reference{Location: protocol.Location{
+				URI: source, Range: parsed.Mapper().NodeRange(sym.definition),
+			}})
+		}
+		// Resolve each candidate qualifier once per referencing document.
+		qualifiers := make(map[string]bool)
+		visit := func(text string, node parser.Node) {
+			if source == sym.file {
+				if text != sym.name {
+					return
+				}
+			} else {
+				qualifier := strings.TrimSuffix(text, "."+sym.name)
+				if qualifier == text {
+					return
+				}
+				matches, known := qualifiers[qualifier]
+				if !known {
+					include, _ := lsputils.ParseIdent(source, ast.Includes, text)
+					path := lsputils.GetIncludePath(ast, qualifier)
+					matches = include == qualifier && path != "" && ss.Graph().IncludeURI(source, path) == sym.file
+					qualifiers[qualifier] = matches
+				}
+				if !matches {
+					return
+				}
 			}
-			res = append(res, locations...)
+			refs = append(refs, reference{
+				Location: protocol.Location{URI: source, Range: parsed.Mapper().NodeRange(node)},
+				prefix:   text[:strings.LastIndexByte(text, '.')+1],
+			})
+		}
+		switch sym.kind {
+		case "Service":
+			for _, svc := range ast.Services {
+				if !svc.BadNode && svc.Extends != nil && svc.Extends.Name != nil {
+					visit(svc.Extends.Name.Text, svc.Extends.Name)
+				}
+			}
+		case "Const", "EnumValue":
+			visitConstReferences(ast, visit)
+		default:
+			visitTypeReferences(ast, sym.kind, visit)
 		}
 	}
-
-	if len(errs) > 0 {
-		err = utilerrors.NewAggregate(errs)
-	}
-	return
-
+	return refs, nil
 }
 
-func searchDefinitionIdentifierReferences(ctx context.Context, ss *cache.Snapshot, file uri.URI, typeName string, definitionType string) (res []protocol.Location, err error) {
-	ast, err := ss.Parse(ctx, file)
-	if err != nil {
-		return
-	}
-
-	if ast.AST() == nil {
-		return
-	}
-
+func visitTypeReferences(ast *parser.Document, definitionType string, visit func(string, parser.Node)) {
 	var searchFieldType func(fieldType *parser.FieldType)
 	searchFieldType = func(fieldType *parser.FieldType) {
 		if fieldType.KeyType != nil && !fieldType.KeyType.BadNode {
@@ -240,8 +190,8 @@ func searchDefinitionIdentifierReferences(ctx context.Context, ss *cache.Snapsho
 			searchFieldType(fieldType.ValueType)
 		}
 
-		if fieldType.TypeName != nil && fieldType.TypeName.Name == typeName {
-			res = append(res, jump(file, fieldType.TypeName))
+		if fieldType.TypeName != nil {
+			visit(fieldType.TypeName.Name, fieldType.TypeName)
 		}
 	}
 
@@ -252,7 +202,7 @@ func searchDefinitionIdentifierReferences(ctx context.Context, ss *cache.Snapsho
 		searchFieldType(field.FieldType)
 	}
 
-	for _, svc := range ast.AST().Services {
+	for _, svc := range ast.Services {
 		for _, fn := range svc.Functions {
 			if fn.BadNode {
 				continue
@@ -263,7 +213,6 @@ func searchDefinitionIdentifierReferences(ctx context.Context, ss *cache.Snapsho
 			}
 
 			for i := range fn.Arguments {
-				log.Debugln("search function args", "definitionType", definitionType, "typeName", typeName)
 				jumpField(fn.Arguments[i])
 			}
 
@@ -278,7 +227,7 @@ func searchDefinitionIdentifierReferences(ctx context.Context, ss *cache.Snapsho
 		return
 	}
 
-	for _, st := range ast.AST().Structs {
+	for _, st := range ast.Structs {
 		if st.BadNode {
 			continue
 		}
@@ -288,7 +237,7 @@ func searchDefinitionIdentifierReferences(ctx context.Context, ss *cache.Snapsho
 		}
 	}
 
-	for _, st := range ast.AST().Unions {
+	for _, st := range ast.Unions {
 		if st.BadNode {
 			continue
 		}
@@ -298,7 +247,7 @@ func searchDefinitionIdentifierReferences(ctx context.Context, ss *cache.Snapsho
 		}
 	}
 
-	for _, st := range ast.AST().Exceptions {
+	for _, st := range ast.Exceptions {
 		if st.BadNode {
 			continue
 		}
@@ -308,102 +257,30 @@ func searchDefinitionIdentifierReferences(ctx context.Context, ss *cache.Snapsho
 		}
 	}
 
-	for _, typedef := range ast.AST().Typedefs {
+	for _, typedef := range ast.Typedefs {
 		if typedef.BadNode || typedef.T == nil || typedef.T.BadNode {
 			continue
 		}
 		searchFieldType(typedef.T)
 	}
 
-	for _, cst := range ast.AST().Consts {
+	for _, cst := range ast.Consts {
 		if cst.BadNode || cst.ConstType == nil || cst.ConstType.BadNode {
 			continue
 		}
 		searchFieldType(cst.ConstType)
 	}
-
-	return res, nil
 }
 
-func searchConstValueReferences(ctx context.Context, ss *cache.Snapshot, file uri.URI, ast *parser.Document, nodePath []parser.Node, targetNode parser.Node) (res []protocol.Location, err error) {
-	res = make([]protocol.Location, 0)
-
-	var errs []error
-	// search type definition
-	definitionFile, identifierNode, err := ConstValueTypeDefinitionIdentifier(ctx, ss, file, ast, targetNode)
-	if err != nil {
-		errs = append(errs, err)
-	}
-
-	if identifierNode == nil {
-		return
-	}
-	res = append(res, jump(definitionFile, identifierNode.Name))
-
-	valueName := targetNode.(*parser.ConstValue).Value.(string)
-	locations, err := searchConstValueIdentifierReferences(ctx, ss, definitionFile, valueName)
-	if err != nil {
-		errs = append(errs, err)
-	}
-	res = append(res, locations...)
-
-	if len(errs) > 0 {
-		err = utilerrors.NewAggregate(errs)
-	}
-
-	return
-}
-
-// a const value maybe a const defintion or enum value definition
-func searchConstValueIdentifierReferences(ctx context.Context, ss *cache.Snapshot, file uri.URI, valueName string) (res []protocol.Location, err error) {
-	var errs []error
-	// search in it self
-	locations, err := searchConstValueIdentifierReference(ctx, ss, file, strings.TrimPrefix(valueName, fmt.Sprintf("%s.", lsputils.GetIncludeName(file))))
-	if err != nil {
-		errs = append(errs, err)
-	}
-	res = append(res, locations...)
-
-	// search type references in other file
-	includeNode := ss.Graph().Get(file)
-	if includeNode != nil {
-		referenceFiles := includeNode.InDegree()
-		for _, referenceFile := range referenceFiles {
-			locations, err := searchConstValueIdentifierReference(ctx, ss, referenceFile, valueName)
-			if err != nil {
-				errs = append(errs, err)
-			}
-			res = append(res, locations...)
-		}
-	}
-
-	if len(errs) > 0 {
-		err = utilerrors.NewAggregate(errs)
-	}
-
-	return
-}
-
-func searchConstValueIdentifierReference(ctx context.Context, ss *cache.Snapshot, file uri.URI, valueName string) (res []protocol.Location, err error) {
-	ast, err := ss.Parse(ctx, file)
-	if err != nil {
-		return
-	}
-
-	if ast.AST() == nil {
-		return
-	}
-
+func visitConstReferences(ast *parser.Document, visit func(string, parser.Node)) {
 	jumpField := func(field *parser.Field) {
 		if field.BadNode || field.ConstValue == nil || field.ConstValue.TypeName != "identifier" {
 			return
 		}
-		if field.ConstValue.Value == valueName {
-			res = append(res, jump(file, field.ConstValue))
-		}
+		visit(field.ConstValue.Value.(string), field.ConstValue)
 	}
 
-	for _, st := range ast.AST().Structs {
+	for _, st := range ast.Structs {
 		if st.BadNode {
 			continue
 		}
@@ -412,7 +289,7 @@ func searchConstValueIdentifierReference(ctx context.Context, ss *cache.Snapshot
 		}
 	}
 
-	for _, union := range ast.AST().Unions {
+	for _, union := range ast.Unions {
 		if union.BadNode {
 			continue
 		}
@@ -421,7 +298,7 @@ func searchConstValueIdentifierReference(ctx context.Context, ss *cache.Snapshot
 		}
 	}
 
-	for _, excep := range ast.AST().Exceptions {
+	for _, excep := range ast.Exceptions {
 		if excep.BadNode {
 			continue
 		}
@@ -430,16 +307,14 @@ func searchConstValueIdentifierReference(ctx context.Context, ss *cache.Snapshot
 		}
 	}
 
-	for _, cst := range ast.AST().Consts {
+	for _, cst := range ast.Consts {
 		if cst.BadNode || cst.Value == nil || cst.Value.TypeName != "identifier" {
 			continue
 		}
-		if cst.Value.Value == valueName {
-			res = append(res, jump(file, cst.Value))
-		}
+		visit(cst.Value.Value.(string), cst.Value)
 	}
 
-	for _, enum := range ast.AST().Enums {
+	for _, enum := range ast.Enums {
 		if enum.BadNode {
 			continue
 		}
@@ -448,13 +323,11 @@ func searchConstValueIdentifierReference(ctx context.Context, ss *cache.Snapshot
 				continue
 			}
 
-			if enumValue.ValueNode.Value == valueName {
-				res = append(res, jump(file, enumValue.ValueNode))
-			}
+			visit(enumValue.ValueNode.Value.(string), enumValue.ValueNode)
 		}
 	}
 
-	for _, svc := range ast.AST().Services {
+	for _, svc := range ast.Services {
 		for _, fn := range svc.Functions {
 			for _, field := range fn.Arguments {
 				jumpField(field)
@@ -466,6 +339,4 @@ func searchConstValueIdentifierReference(ctx context.Context, ss *cache.Snapshot
 			}
 		}
 	}
-
-	return
 }
